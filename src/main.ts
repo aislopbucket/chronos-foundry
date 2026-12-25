@@ -392,31 +392,62 @@ async function bootstrap() {
     const t = getStrings(s.social);
     const baseAmt = ctrl.currentBet();
 
+    const cardImg: Record<ModeName, string> = {
+      base: './assets/card_base.jpg',
+      ante_forge: './assets/card_ante.jpg',
+      furnace_drop: './assets/card_forged.jpg',
+      ember_spins: './assets/card_ember.jpg',
+      solar_spins: './assets/card_solar.jpg',
+    };
+    const volPips = (v: string) => {
+      const lit = v === 'Extreme' ? 5 : v === 'Very High' ? 4 : 3;
+      return Array.from({ length: 5 }, (_, i) => `<span class="vol-pip ${i < lit ? 'lit' : ''}"></span>`).join('');
+    };
+    const renderModeCard = (m: typeof MODES[number], featured: boolean) => {
+      const ml = t.modeLabels[m.name];
+      const costStr = formatMicro(Math.round(baseAmt * m.cost), s.currency);
+      const selected = s.mode === m.name;
+      return `
+        <div class="mode-tile ${featured ? 'featured' : 'compact-mode'} ${selected ? 'selected' : ''}" style="--card-accent:${m.accent};">
+          <div class="mode-art">
+            <img src="${cardImg[m.name]}" alt="${ml.title}" />
+            <span class="mode-cost-pill">${m.cost}×</span>
+            <span class="mode-rtp-pill">RTP ${m.rtp.toFixed(2)}%</span>
+          </div>
+          <div class="mode-body">
+            <h3>${m.icon} ${ml.title}</h3>
+            <div class="mode-meta">
+              <span class="vol-meter" title="${m.volatility} Volatility">${volPips(m.volatility)} <em>${m.volatility}</em></span>
+              <span class="max-pill">MAX ${m.maxWinX.toLocaleString()}×</span>
+            </div>
+            <p>${ml.desc}</p>
+            <button class="mode-action-btn ${m.cost <= 2 ? 'secondary' : ''}" data-pick-mode="${m.name}">
+              ${m.cost <= 2 ? (selected ? '✓ ACTIVE' : `SELECT · ${m.cost}×`) : `${t.buyAction} · ${costStr}`}
+            </button>
+          </div>
+        </div>`;
+    };
+
     if (activeModal === 'features') {
+      const playModes = MODES.filter((m) => m.cost <= 2);
+      const buyModes = MODES.filter((m) => m.cost > 2);
       modalBackdrop.innerHTML = `
-        <div class="modal-card">
+        <div class="modal-card features-modal">
           <div class="modal-header">
-            <h2>${t.bonusBuyTitle}</h2>
+            <div>
+              <h2>${t.bonusBuyTitle}</h2>
+              <div class="modal-sub">Select a base mode or launch an instant feature round · Max Win 15,000×</div>
+            </div>
             <button class="modal-close" data-close="1">×</button>
           </div>
           <div class="modal-body">
-            <div class="mode-grid">
-              ${MODES.map((m) => {
-                const ml = t.modeLabels[m.name];
-                const costStr = formatMicro(Math.round(baseAmt * m.cost), s.currency);
-                const selected = s.mode === m.name;
-                return `
-                  <div class="mode-tile ${selected ? 'selected' : ''}">
-                    <div>
-                      <h3>${m.icon} ${ml.title}</h3>
-                      <div class="mode-meta"><span>RTP ${m.rtp.toFixed(2)}%</span><span>${m.volatility}</span></div>
-                      <p style="margin-top:6px;">${ml.desc}</p>
-                    </div>
-                    <button class="mode-action-btn ${m.cost <= 2 ? 'secondary' : ''}" data-pick-mode="${m.name}">
-                      ${m.cost <= 2 ? (selected ? 'ACTIVE' : `SELECT · ${m.cost}×`) : `${t.buyAction} · ${costStr}`}
-                    </button>
-                  </div>`;
-              }).join('')}
+            <div class="mode-section-label">Instant Feature Rounds</div>
+            <div class="mode-grid three-col">
+              ${buyModes.map((m) => renderModeCard(m, true)).join('')}
+            </div>
+            <div class="mode-section-label">Standard Modes</div>
+            <div class="mode-grid two-col">
+              ${playModes.map((m) => renderModeCard(m, false)).join('')}
             </div>
           </div>
         </div>`;
@@ -425,13 +456,14 @@ async function bootstrap() {
       const ml = t.modeLabels[m.name];
       const costMicro = Math.round(baseAmt * m.cost);
       modalBackdrop.innerHTML = `
-        <div class="modal-card narrow">
-          <div class="modal-header">
-            <h2>${t.confirmModeTitle}</h2>
-            <button class="modal-close" data-close="1">×</button>
+        <div class="modal-card narrow" style="--card-accent:${m.accent};">
+          <div class="confirm-hero">
+            <img src="${cardImg[m.name]}" alt="${ml.title}" />
+            <span class="mode-cost-pill">${m.cost}×</span>
+            <button class="modal-close confirm-close" data-close="1">×</button>
           </div>
           <div class="modal-body">
-            <h3 style="font-family:var(--font-display);color:var(--brass-bright);">${m.icon} ${ml.title}</h3>
+            <h3 style="font-family:var(--font-display);font-size:20px;color:var(--brass-bright);">${m.icon} ${ml.title}</h3>
             <p>${ml.desc}</p>
             <div class="summary-grid">
               <div class="summary-cell"><div class="sc-lbl">${t.costLabel}</div><div class="sc-val">${formatMicro(costMicro, s.currency)}</div></div>
@@ -581,6 +613,13 @@ async function bootstrap() {
               <div class="rules-box">
                 <h4>General Disclaimer</h4>
                 <p>${t.disclaimer}</p>
+              </div>
+              <div class="rules-box">
+                <h4>Audio & Music Credits</h4>
+                <p style="font-size:12px;color:#dfd1b8;">
+                  "Crusade", "Volatile Reaction", "Black Vortex" — Kevin MacLeod (incompetech.com). Licensed under Creative Commons: By Attribution 4.0 License.<br/>
+                  Sound Effects — Recorded foley & chimes from Kenney.nl (Impact, RPG, Casino, Interface, Digital, Music Jingles) &amp; OpenGameArt (bart), CC0 1.0 Public Domain.
+                </p>
               </div>
               <div class="rules-box">
                 <h4>Environment</h4>

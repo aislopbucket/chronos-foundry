@@ -1,28 +1,74 @@
 /**
- * Chronos Foundry — Procedural Studio Web Audio Engine.
- * Zero external audio files (100% static, Stake Engine XSS compliant).
- * Generates adaptive horological soundtrack (Base / Anticipation / Ember / Solar)
- * plus rich layered SFX for reel drops, rising tumble chimes, heat forge bursts,
- * Catalyst shockwaves, Chronos Orb lightning arcs, scatter gongs, clockwork curtains,
- * and cascading big-win coin fanfare.
+ * Chronos Foundry — Sample-Powered Studio Audio Engine.
+ * Zero external runtime URLs (100% locally bundled, Stake Engine XSS compliant).
+ *
+ * Background Music (Kevin MacLeod — incompetech.com, CC BY 4.0):
+ *   - Base Observatory:  "Crusade" (French horns, trombones, deep percussion)
+ *   - Ember Free Spins:  "Volatile Reaction" (7/4 blasting brass & timpani)
+ *   - Solar Super Spins: "Black Vortex" (163 BPM epic driving action orchestra)
+ *
+ * Sound Effects (Real recorded & ffmpeg-mastered CC0 1.0 foley — Kenney.nl & OpenGameArt):
+ *   - Stereo-panned column lands, cathedral bell scatters, glass/metal cluster shatters,
+ *     anvil heat upgrades, thunderous Catalyst shockwaves, lightning orb zaps,
+ *     heavy iron crucible/vault slams, coin shower loops, and crisp brass UI clicks.
  */
 
 export type MusicMood = 'idle' | 'base' | 'anticipation' | 'ember' | 'solar';
 
+type SfxKey =
+  | 'ui_click'
+  | 'spin_start'
+  | 'land_0'
+  | 'land_1'
+  | 'scatter'
+  | 'win_chime'
+  | 'win_hit'
+  | 'shatter'
+  | 'heat_up'
+  | 'catalyst'
+  | 'orb_zap'
+  | 'crucible_slam'
+  | 'curtain'
+  | 'retrigger'
+  | 'fanfare'
+  | 'coin_1'
+  | 'coin_2'
+  | 'coin_3';
+
+const SFX_KEYS: SfxKey[] = [
+  'ui_click', 'spin_start', 'land_0', 'land_1', 'scatter',
+  'win_chime', 'win_hit', 'shatter', 'heat_up', 'catalyst',
+  'orb_zap', 'crucible_slam', 'curtain', 'retrigger', 'fanfare',
+  'coin_1', 'coin_2', 'coin_3',
+];
+
+const MUSIC_URLS = {
+  base: './audio/bgm_base.mp3',
+  ember: './audio/bgm_ember.mp3',
+  solar: './audio/bgm_solar.mp3',
+} as const;
+
+type MusicKey = keyof typeof MUSIC_URLS;
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
-  private musicGain: GainNode | null = null;
-  private sfxGain: GainNode | null = null;
-  private noiseBuf: AudioBuffer | null = null;
+  private musicBus: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private buffers = new Map<SfxKey, AudioBuffer>();
+  private loadingPromise: Promise<void> | null = null;
+
+  // HTMLAudioElement tracks stream fast & loop cleanly without blocking initial decode
+  private tracks = new Map<MusicKey, { el: HTMLAudioElement; src: MediaElementAudioSourceNode; gain: GainNode; curVol: number; targetVol: number }>();
+  private activeTrack: MusicKey | null = null;
+  private duckLevel = 1.0;
+  private fadeTimer: number | null = null;
 
   public muted = false;
-  public musicVol = 0.42;
-  public sfxVol = 0.72;
+  public musicVol = 0.48;
+  public sfxVol = 0.85;
 
   private mood: MusicMood = 'idle';
-  private stepTimer: number | null = null;
-  private beatStep = 0;
   private coinTimer: number | null = null;
 
   public unlock(): void {
@@ -31,28 +77,122 @@ export class SoundEngine {
       if (!AC) return;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.musicGain = this.ctx.createGain();
-      this.sfxGain = this.ctx.createGain();
-      this.musicGain.connect(this.masterGain);
-      this.sfxGain.connect(this.masterGain);
+      this.musicBus = this.ctx.createGain();
+      this.sfxBus = this.ctx.createGain();
+
+      // Gentle master dynamics compressor keeps layered impacts huge yet distortion-free
+      const comp = this.ctx.createDynamicsCompressor();
+      comp.threshold.value = -10;
+      comp.knee.value = 12;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.14;
+
+      this.musicBus.connect(this.masterGain);
+      this.sfxBus.connect(comp);
+      comp.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
+
       this.applyGains();
-      this.noiseBuf = this.buildNoiseBuffer();
-      this.startSequencer();
+      this.initMusicTracks();
+      this.preloadSfx();
+      this.startCrossfadeLoop();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this.ensureActiveTrackPlaying();
+  }
+
+  private initMusicTracks(): void {
+    if (!this.ctx || !this.musicBus) return;
+    (['base', 'ember', 'solar'] as MusicKey[]).forEach((key) => {
+      const el = new Audio(MUSIC_URLS[key]);
+      el.loop = true;
+      el.preload = key === 'base' ? 'auto' : 'metadata';
+      const src = this.ctx!.createMediaElementSource(el);
+      const gain = this.ctx!.createGain();
+      gain.gain.value = 0;
+      src.connect(gain);
+      gain.connect(this.musicBus!);
+      this.tracks.set(key, { el, src, gain, curVol: 0, targetVol: 0 });
+    });
+  }
+
+  private preloadSfx(): void {
+    if (this.loadingPromise || !this.ctx) return;
+    const ctx = this.ctx;
+    this.loadingPromise = Promise.all(
+      SFX_KEYS.map(async (key) => {
+        try {
+          const res = await fetch(`./audio/sfx/${key}.mp3`);
+          if (!res.ok) return;
+          const arr = await res.arrayBuffer();
+          const buf = await ctx.decodeAudioData(arr);
+          this.buffers.set(key, buf);
+        } catch {
+          // Silently skip if individual sample fails
+        }
+      }),
+    ).then(() => {});
+  }
+
+  private startCrossfadeLoop(): void {
+    if (this.fadeTimer !== null) return;
+    this.fadeTimer = window.setInterval(() => {
+      if (!this.ctx) return;
+      for (const t of this.tracks.values()) {
+        const diff = t.targetVol - t.curVol;
+        if (Math.abs(diff) > 0.005) {
+          t.curVol += diff * 0.14;
+          t.gain.gain.setTargetAtTime(Math.max(0, t.curVol), this.ctx.currentTime, 0.04);
+          if (t.curVol > 0.02 && t.el.paused && !this.muted && this.musicVol > 0.01) {
+            t.el.play().catch(() => {});
+          }
+        } else if (t.targetVol === 0 && !t.el.paused) {
+          t.curVol = 0;
+          t.gain.gain.setValueAtTime(0, this.ctx.currentTime);
+          t.el.pause();
+        }
+      }
+    }, 60);
+  }
+
+  private ensureActiveTrackPlaying(): void {
+    if (this.muted || this.musicVol <= 0.01) return;
+    const targetKey: MusicKey = this.mood === 'solar' ? 'solar' : this.mood === 'ember' ? 'ember' : 'base';
+    this.activeTrack = targetKey;
+    for (const [key, t] of this.tracks.entries()) {
+      t.targetVol = key === targetKey ? (this.mood === 'anticipation' ? 0.55 : this.mood === 'idle' ? 0.42 : 1.0) : 0;
+      if (key === targetKey && t.el.paused) {
+        t.el.play().catch(() => {});
+      }
+    }
+  }
+
+  private duck(level: number, restoreMs: number): void {
+    this.duckLevel = level;
+    this.applyGains();
+    window.setTimeout(() => {
+      this.duckLevel = 1.0;
+      this.applyGains();
+    }, restoreMs);
   }
 
   public setMuted(m: boolean): void {
     this.muted = m;
     this.applyGains();
+    if (m) {
+      for (const t of this.tracks.values()) t.el.pause();
+    } else {
+      this.ensureActiveTrackPlaying();
+    }
   }
 
   public setMusicVol(v: number): void {
     this.musicVol = Math.max(0, Math.min(1, v));
     this.applyGains();
+    this.ensureActiveTrackPlaying();
   }
 
   public setSfxVol(v: number): void {
@@ -61,258 +201,160 @@ export class SoundEngine {
   }
 
   public setMood(mood: MusicMood): void {
+    if (this.mood === mood && this.activeTrack !== null) return;
     this.mood = mood;
+    if (this.ctx) this.ensureActiveTrackPlaying();
   }
 
   private applyGains(): void {
-    if (!this.masterGain || !this.musicGain || !this.sfxGain || !this.ctx) return;
-    const t = this.ctx.currentTime;
-    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.9, t, 0.03);
-    this.musicGain.gain.setTargetAtTime(this.musicVol * 0.45, t, 0.08);
-    this.sfxGain.gain.setTargetAtTime(this.sfxVol, t, 0.03);
-  }
-
-  private buildNoiseBuffer(): AudioBuffer {
-    const ctx = this.ctx!;
-    const len = ctx.sampleRate * 1.2;
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
-    return buf;
-  }
-
-  private startSequencer(): void {
-    if (this.stepTimer !== null) return;
-    // Horological 16th-note pulse (~108 BPM base, feels crisp and clockwork-like)
-    const tick = () => {
-      if (this.ctx && this.ctx.state === 'running' && !this.muted && this.musicVol > 0.01) {
-        this.playMusicStep(this.beatStep++);
-      }
-      const interval = this.mood === 'solar' ? 118 : this.mood === 'ember' ? 132 : this.mood === 'anticipation' ? 110 : 152;
-      this.stepTimer = window.setTimeout(tick, interval);
-    };
-    tick();
-  }
-
-  private playMusicStep(step: number): void {
-    if (!this.ctx || !this.musicGain) return;
+    if (!this.masterGain || !this.musicBus || !this.sfxBus || !this.ctx) return;
     const now = this.ctx.currentTime;
-    const s = step % 16;
-
-    // D minor / Dorian alchemical scale frequencies
-    const baseBass = [73.42, 73.42, 87.31, 65.41]; // D2, D2, F2, C2
-    const arpBase = [293.66, 349.23, 440.0, 523.25, 587.33, 523.25, 440.0, 392.0];
-    const arpBonus = [349.23, 440.0, 523.25, 659.25, 698.46, 587.33, 523.25, 440.0];
-    const arpSolar = [440.0, 523.25, 659.25, 783.99, 880.0, 783.99, 659.25, 587.33];
-
-    // Subtle brass escapement clockwork tick
-    if (s % 2 === 0 || this.mood === 'anticipation' || this.mood === 'solar') {
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(s % 4 === 0 ? 1950 : 2850, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.025);
-      g.gain.setValueAtTime(this.mood === 'idle' ? 0.03 : 0.065, now);
-      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.032);
-      osc.connect(g);
-      g.connect(this.musicGain);
-      osc.start(now);
-      osc.stop(now + 0.035);
-    }
-
-    // Warm resonant sub-bass pulse on downbeats
-    if (s % 4 === 0) {
-      const barIdx = Math.floor(step / 16) % baseBass.length;
-      const root = baseBass[barIdx] * (this.mood === 'solar' ? 1.122 : 1.0);
-      const osc = this.ctx.createOscillator();
-      const filt = this.ctx.createBiquadFilter();
-      const g = this.ctx.createGain();
-      osc.type = this.mood === 'ember' || this.mood === 'solar' ? 'sawtooth' : 'sine';
-      osc.frequency.setValueAtTime(root, now);
-      filt.type = 'lowpass';
-      filt.frequency.setValueAtTime(this.mood === 'solar' ? 420 : this.mood === 'ember' ? 320 : 180, now);
-      g.gain.setValueAtTime(0.001, now);
-      g.gain.linearRampToValueAtTime(this.mood === 'idle' ? 0.14 : 0.28, now + 0.04);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
-      osc.connect(filt);
-      filt.connect(g);
-      g.connect(this.musicGain);
-      osc.start(now);
-      osc.stop(now + 0.5);
-    }
-
-    // Timpani kick accent during Ember/Solar/Anticipation
-    if ((this.mood === 'ember' || this.mood === 'solar') && (s === 0 || s === 6 || s === 10 || (this.mood === 'solar' && s === 14))) {
-      const o = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(118, now);
-      o.frequency.exponentialRampToValueAtTime(42, now + 0.16);
-      g.gain.setValueAtTime(0.32, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-      o.connect(g); g.connect(this.musicGain);
-      o.start(now); o.stop(now + 0.22);
-    } else if (this.mood === 'anticipation' && s % 4 === 0) {
-      const o = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(100, now);
-      o.frequency.exponentialRampToValueAtTime(44, now + 0.12);
-      g.gain.setValueAtTime(0.45, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      o.connect(g); g.connect(this.musicGain);
-      o.start(now); o.stop(now + 0.18);
-    }
-
-    // Delicate celesta/harp melodic arpeggio
-    if (this.mood !== 'idle' && (s % 2 === 0 || this.mood === 'solar')) {
-      const seq = this.mood === 'solar' ? arpSolar : this.mood === 'ember' ? arpBonus : arpBase;
-      const freq = seq[(s + Math.floor(step / 16)) % seq.length];
-      if (this.mood !== 'anticipation') {
-        const o = this.ctx.createOscillator();
-        const g = this.ctx.createGain();
-        o.type = this.mood === 'solar' ? 'triangle' : 'sine';
-        o.frequency.setValueAtTime(freq, now);
-        g.gain.setValueAtTime(0.001, now);
-        g.gain.linearRampToValueAtTime(this.mood === 'solar' ? 0.14 : 0.09, now + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.0008, now + 0.34);
-        o.connect(g); g.connect(this.musicGain);
-        o.start(now); o.stop(now + 0.36);
-      }
-    }
+    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1.0, now, 0.03);
+    this.musicBus.gain.setTargetAtTime(this.musicVol * 0.58 * this.duckLevel, now, 0.09);
+    this.sfxBus.gain.setTargetAtTime(this.sfxVol * 0.96, now, 0.02);
   }
 
-  private tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0.2, slideTo?: number, delay = 0): void {
-    if (!this.ctx || !this.sfxGain || this.muted) return;
+  private playSample(
+    key: SfxKey,
+    opts?: { gain?: number; rate?: number; pan?: number; delay?: number },
+  ): void {
+    if (!this.ctx || !this.sfxBus || this.muted) return;
+    const buf = this.buffers.get(key);
+    if (!buf) return;
+
+    const now = this.ctx.currentTime + (opts?.delay ?? 0);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = opts?.rate ?? 1.0;
+
+    const g = this.ctx.createGain();
+    g.gain.value = opts?.gain ?? 1.0;
+
+    if (opts?.pan !== undefined && typeof this.ctx.createStereoPanner === 'function') {
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, opts.pan));
+      src.connect(g);
+      g.connect(p);
+      p.connect(this.sfxBus);
+    } else {
+      src.connect(g);
+      g.connect(this.sfxBus);
+    }
+    src.start(now);
+  }
+
+  // Subtle stereo shimmer reinforcement layered lightly atop recorded samples
+  private shimmer(freq: number, dur = 0.22, gain = 0.08, delay = 0): void {
+    if (!this.ctx || !this.sfxBus || this.muted) return;
     const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    o.type = type;
+    o.type = 'triangle';
     o.frequency.setValueAtTime(freq, t);
-    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
     g.gain.setValueAtTime(0.0001, t);
-    g.gain.linearRampToValueAtTime(gain, t + 0.012);
+    g.gain.linearRampToValueAtTime(gain, t + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(this.sfxGain);
-    o.start(t); o.stop(t + dur + 0.02);
+    o.connect(g);
+    g.connect(this.sfxBus);
+    o.start(t);
+    o.stop(t + dur + 0.02);
   }
 
-  private noise(dur: number, filterFreq: number, gain = 0.16, q = 1.2, delay = 0): void {
-    if (!this.ctx || !this.sfxGain || !this.noiseBuf || this.muted) return;
-    const t = this.ctx.currentTime + delay;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuf;
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'bandpass';
-    f.frequency.setValueAtTime(filterFreq, t);
-    f.Q.value = q;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(f); f.connect(g); g.connect(this.sfxGain);
-    src.start(t); src.stop(t + dur + 0.02);
-  }
+  // ── Game Event SFX API ─────────────────────────────────────────────────────
 
   public uiClick(): void {
     this.unlock();
-    this.tone(680, 0.045, 'triangle', 0.12, 420);
+    this.playSample('ui_click', { gain: 0.72, rate: 0.96 + Math.random() * 0.08 });
   }
 
   public spinStart(): void {
     this.unlock();
-    this.noise(0.14, 700, 0.12, 0.8);
-    this.tone(180, 0.12, 'sawtooth', 0.08, 360);
+    this.playSample('spin_start', { gain: 0.85, rate: 0.98 + Math.random() * 0.06 });
   }
 
   public reelLand(col: number): void {
-    const base = 115 + col * 14;
-    this.tone(base, 0.08, 'triangle', 0.22, 52);
-    this.noise(0.05, 1100 + col * 180, 0.09, 2.2);
+    const pan = -0.68 + (col / 5) * 1.36;
+    const key: SfxKey = col % 2 === 0 ? 'land_0' : 'land_1';
+    this.playSample(key, { gain: 0.78, rate: 0.94 + col * 0.032 + Math.random() * 0.03, pan });
   }
 
   public scatterLand(count: number): void {
-    // Escalating cathedral brass bell toll
-    const notes = [392.0, 440.0, 523.25, 659.25, 783.99, 1046.5];
-    const f = notes[Math.min(notes.length - 1, Math.max(0, count - 1))];
-    this.tone(f, 0.55, 'triangle', 0.28);
-    this.tone(f * 1.5, 0.45, 'sine', 0.16);
-    this.tone(f * 2.0, 0.35, 'sine', 0.10);
+    const rate = 0.86 + Math.min(6, count) * 0.095;
+    this.duck(0.55, 650);
+    this.playSample('scatter', { gain: 1.05, rate });
+    // Golden overtone ring
+    this.shimmer(523.25 * rate, 0.55, 0.11, 0.02);
   }
 
   public winTumble(tumbleIdx: number, mult = 1): void {
-    const pent = [293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25, 783.99, 880.0];
-    const base = pent[Math.min(pent.length - 1, Math.max(0, tumbleIdx - 1))];
-    this.tone(base, 0.24, 'triangle', 0.22);
-    this.tone(base * 1.25, 0.28, 'sine', 0.16, undefined, 0.04);
-    this.tone(base * 1.5, 0.34, 'sine', mult >= 4 ? 0.22 : 0.12, undefined, 0.08);
-    this.noise(0.11, 2400, 0.07, 1.5, 0.02);
+    const pitchSteps = [1.0, 1.06, 1.12, 1.19, 1.26, 1.33, 1.41, 1.50];
+    const rate = pitchSteps[Math.min(pitchSteps.length - 1, Math.max(0, tumbleIdx - 1))];
+    this.duck(0.7, 500);
+    this.playSample(mult >= 4 ? 'win_hit' : 'win_chime', { gain: 0.88, rate });
+    if (mult >= 8) {
+      this.playSample('coin_3', { gain: 0.72, rate: 1.05, delay: 0.07 });
+    }
   }
 
   public shatter(): void {
-    this.noise(0.16, 3200, 0.16, 0.9);
-    this.tone(420, 0.11, 'sawtooth', 0.06, 130);
+    this.playSample('shatter', { gain: 0.86, rate: 0.92 + Math.random() * 0.18 });
   }
 
   public heatUpgrade(): void {
-    this.tone(540, 0.08, 'sine', 0.08, 920);
+    this.playSample('heat_up', { gain: 0.72, rate: 0.98 + Math.random() * 0.14 });
   }
 
   public catalystShockwave(): void {
-    this.tone(180, 0.55, 'sawtooth', 0.18, 980);
-    this.tone(520, 0.48, 'sine', 0.22, 1480, 0.05);
-    this.noise(0.45, 2100, 0.20, 2.4, 0.02);
-    this.tone(88, 0.38, 'sine', 0.28, 38);
+    this.duck(0.32, 1100);
+    this.playSample('catalyst', { gain: 1.15, rate: 0.98 });
   }
 
   public orbZap(delay = 0): void {
-    this.tone(920, 0.18, 'sawtooth', 0.11, 340, delay);
-    this.tone(1320, 0.24, 'sine', 0.16, 660, delay + 0.02);
+    this.playSample('orb_zap', { gain: 0.86, rate: 0.95 + Math.random() * 0.24, delay });
   }
 
   public crucibleSlam(): void {
-    this.tone(92, 0.42, 'sine', 0.42, 32);
-    this.tone(220, 0.28, 'sawtooth', 0.16, 68);
-    this.noise(0.28, 950, 0.25, 0.8);
-    this.tone(587.33, 0.65, 'triangle', 0.22, undefined, 0.04);
-    this.tone(880.0, 0.72, 'sine', 0.18, undefined, 0.07);
+    this.duck(0.28, 900);
+    this.playSample('crucible_slam', { gain: 1.25, rate: 0.96 });
   }
 
   public bonusCurtain(): void {
-    // Heavy steam hiss + brass door slam + majestic chord
-    this.noise(0.6, 1400, 0.22, 0.7);
-    this.tone(72, 0.55, 'sine', 0.4, 28, 0.18);
-    this.tone(293.66, 0.9, 'triangle', 0.24, undefined, 0.28);
-    this.tone(440.0, 0.9, 'triangle', 0.18, undefined, 0.34);
-    this.tone(587.33, 1.1, 'sine', 0.20, undefined, 0.40);
+    this.duck(0.25, 1400);
+    this.playSample('curtain', { gain: 1.18, rate: 0.98 });
   }
 
   public retriggerBell(): void {
-    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
-      this.tone(f, 0.55, 'triangle', 0.24, undefined, i * 0.07);
-    });
+    this.duck(0.35, 1200);
+    this.playSample('retrigger', { gain: 1.1, rate: 1.02 });
   }
 
   public startBigWinLoop(): void {
-    this.stopBigWinLoop();
-    let step = 0;
-    this.tone(293.66, 0.65, 'sawtooth', 0.16);
-    this.tone(440.0, 0.65, 'triangle', 0.20, undefined, 0.05);
-    this.tone(587.33, 0.85, 'triangle', 0.24, undefined, 0.1);
-    const loop = () => {
-      const f = 1480 + (step % 7) * 140 + Math.random() * 80;
-      this.tone(f, 0.07, 'sine', 0.08);
-      step++;
-      this.coinTimer = window.setTimeout(loop, 85);
+    this.stopBigWinLoop(true);
+    this.duck(0.22, 4800);
+    this.playSample('fanfare', { gain: 1.2 });
+    const coins: SfxKey[] = ['coin_1', 'coin_2', 'coin_3'];
+    let i = 0;
+    const tick = () => {
+      this.playSample(coins[i % coins.length], {
+        gain: 0.62,
+        rate: 0.92 + Math.random() * 0.24,
+        pan: (Math.random() - 0.5) * 1.1,
+      });
+      i++;
+      this.coinTimer = window.setTimeout(tick, 145);
     };
-    loop();
+    tick();
   }
 
-  public stopBigWinLoop(): void {
+  public stopBigWinLoop(silent = false): void {
     if (this.coinTimer !== null) {
       clearTimeout(this.coinTimer);
       this.coinTimer = null;
     }
-    this.tone(587.33, 0.5, 'triangle', 0.22);
-    this.tone(880.0, 0.65, 'sine', 0.24, undefined, 0.04);
+    if (!silent) {
+      this.duckLevel = 1.0;
+      this.applyGains();
+      this.playSample('crucible_slam', { gain: 0.85, rate: 1.1 });
+    }
   }
 }

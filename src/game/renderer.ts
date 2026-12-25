@@ -1145,21 +1145,47 @@ export class FoundryRenderer {
 
         if (lvl >= 1) {
           const st = HEAT_STYLES[Math.min(8, lvl)] ?? HEAT_STYLES[1];
+          const liveGlow = 0.72 + 0.28 * Math.sin(this.time * (3.2 + lvl * 0.45) + c * 1.1 + r * 0.7);
           ctx.save();
           if (lvl >= 2 || pulse > 0.05) {
             ctx.shadowColor = st.glow;
-            ctx.shadowBlur = 8 + lvl * 2.2 + pulse * 14;
+            ctx.shadowBlur = (8 + lvl * 2.4) * liveGlow + pulse * 18;
           }
           ctx.fillStyle = st.bg;
           ctx.strokeStyle = st.border;
-          ctx.lineWidth = lvl === 1 ? 1.5 : 2 + pulse * 1.5;
+          ctx.lineWidth = lvl === 1 ? 1.5 : 2 + pulse * 2.2;
           if (lvl === 1) ctx.setLineDash([5, 4]);
           ctx.beginPath();
           ctx.roundRect(x + 1, y + 1, cw - 2, ch - 2, rad);
           ctx.fill();
           ctx.stroke();
           ctx.setLineDash([]);
+
+          // Live rising molten shimmer wave inside heated cells (4x+)
+          if (lvl >= 3) {
+            ctx.clip();
+            const wavePos = ((this.time * (0.45 + lvl * 0.07) + c * 0.23 + r * 0.17) % 1.4) - 0.2;
+            const wy = y + ch * (1 - wavePos);
+            const wg = ctx.createLinearGradient(x, wy - ch * 0.22, x, wy + ch * 0.22);
+            wg.addColorStop(0, 'rgba(255,255,255,0)');
+            wg.addColorStop(0.5, lvl >= 6 ? 'rgba(130,255,250,0.22)' : 'rgba(255,228,132,0.22)');
+            wg.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = wg;
+            ctx.fillRect(x, wy - ch * 0.22, cw, ch * 0.44);
+          }
           ctx.restore();
+
+          // Heat upgrade radial burst stamp
+          if (pulse > 0.05) {
+            ctx.save();
+            ctx.globalAlpha = pulse * 0.55;
+            ctx.strokeStyle = '#fff6cf';
+            ctx.lineWidth = 3 * pulse;
+            ctx.beginPath();
+            ctx.roundRect(x - pulse * 4, y - pulse * 4, cw + pulse * 8, ch + pulse * 8, rad + 2);
+            ctx.stroke();
+            ctx.restore();
+          }
 
           // Numeric heat multiplier badge (top-left corner keeps bottom-center clear for SCATTER label)
           if (lvl >= 2) {
@@ -1190,25 +1216,106 @@ export class FoundryRenderer {
 
   private drawAnticipationBeams(ctx: CanvasRenderingContext2D, L: BoardLayout): void {
     if (this.anticipationCols.size === 0 || !this.spinActive) return;
-    const pulse = 0.72 + 0.28 * Math.sin(this.time * 16);
+    const pulse = 0.7 + 0.3 * Math.sin(this.time * 18);
     for (const c of this.anticipationCols) {
       if (this.colLandNotified[c]) continue;
       const cx = L.gridX + c * L.cellW;
       const g = ctx.createLinearGradient(cx, L.gridY, cx, L.gridY + L.gridH);
-      g.addColorStop(0, `rgba(255, 214, 92, ${0.32 * pulse})`);
-      g.addColorStop(0.5, `rgba(255, 165, 42, ${0.14 * pulse})`);
-      g.addColorStop(1, `rgba(255, 214, 92, ${0.32 * pulse})`);
+      g.addColorStop(0, `rgba(255, 224, 108, ${0.42 * pulse})`);
+      g.addColorStop(0.5, `rgba(255, 130, 32, ${0.18 * pulse})`);
+      g.addColorStop(1, `rgba(255, 224, 108, ${0.42 * pulse})`);
       ctx.fillStyle = g;
       ctx.fillRect(cx, L.gridY, L.cellW, L.gridH);
-      ctx.strokeStyle = `rgba(255, 224, 120, ${0.85 * pulse})`;
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(cx + 1, L.gridY + 1, L.cellW - 2, L.gridH - 2);
+
+      // Animated rising golden chevron energy bars along column sides
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cx, L.gridY, L.cellW, L.gridH);
+      ctx.clip();
+      ctx.strokeStyle = `rgba(255, 232, 140, ${0.65 * pulse})`;
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 6; i++) {
+        const yBar = L.gridY + L.gridH - (((this.time * 240 + i * 85) % (L.gridH + 80)) - 40);
+        ctx.beginPath();
+        ctx.moveTo(cx + 4, yBar + 10);
+        ctx.lineTo(cx + 10, yBar);
+        ctx.moveTo(cx + L.cellW - 4, yBar + 10);
+        ctx.lineTo(cx + L.cellW - 10, yBar);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.strokeStyle = `rgba(255, 232, 128, ${0.95 * pulse})`;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = '#ffb838';
+      ctx.shadowBlur = 18;
+      ctx.strokeRect(cx + 1.5, L.gridY + 1.5, L.cellW - 3, L.gridH - 3);
+      ctx.shadowBlur = 0;
     }
+  }
+
+  private drawSparkleStar(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string, alpha: number): void {
+    if (alpha <= 0.04 || r <= 0.5) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const rad = i % 2 === 0 ? r : r * 0.24;
+      if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+      else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
   }
 
   private drawSymbols(ctx: CanvasRenderingContext2D, L: BoardLayout): void {
     if (!this.loaded) return;
     const drawSizeBase = Math.min(L.cellW, L.cellH) * 0.94;
+
+    // 1. Subtle golden connecting energy arcs between winning cluster symbols!
+    const winnersByCode = new Map<string, { x: number; y: number }[]>();
+    for (let c = 0; c < COLS; c++) {
+      for (let r = 0; r < ROWS; r++) {
+        const ca = this.cells[c]?.[r];
+        if (ca && ca.winning && !ca.shattering) {
+          const code = cellCode(ca.cell);
+          const list = winnersByCode.get(code) ?? [];
+          list.push({
+            x: L.gridX + c * L.cellW + L.cellW * 0.5,
+            y: L.gridY + r * L.cellH + L.cellH * 0.5 + ca.yOffset * L.cellH,
+          });
+          winnersByCode.set(code, list);
+        }
+      }
+    }
+    if (winnersByCode.size > 0) {
+      ctx.save();
+      const pulse = 0.55 + 0.45 * Math.sin(this.time * 20);
+      ctx.lineCap = 'round';
+      for (const pts of winnersByCode.values()) {
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i];
+          const b = pts[i + 1];
+          ctx.strokeStyle = `rgba(255, 206, 84, ${0.30 * pulse})`;
+          ctx.lineWidth = 4.5;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.quadraticCurveTo((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 12 * Math.sin(this.time * 10 + i), b.x, b.y);
+          ctx.stroke();
+          ctx.strokeStyle = `rgba(255, 248, 200, ${0.65 * pulse})`;
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // Idle diagonal glimmer wave sweeping gracefully across board every ~4.2s
+    const waveCycle = (this.time * 0.55) % 2.4; // 0..1.3 visible, rest pause
 
     for (let c = 0; c < COLS; c++) {
       for (let r = 0; r < ROWS; r++) {
@@ -1222,64 +1329,277 @@ export class FoundryRenderer {
         const baseCenterY = L.gridY + r * L.cellH + L.cellH * 0.5 + ca.yOffset * L.cellH;
         if (baseCenterY < L.gridY - L.cellH * 1.4 || baseCenterY > L.gridY + L.gridH + L.cellH) continue;
 
-        // Subtle idle living pulse on Scatter / Catalyst / Orbs
+        // Kinetic vertical motion stretch while falling fast
+        const fallStretch = !ca.landed && ca.vy > 6 ? Math.min(0.18, (ca.vy - 6) * 0.011) : 0;
+
+        // Subtle continuous floating + breathing life per symbol tier
         let breathe = 1.0;
-        if (code === 'S') breathe = 1.03 + Math.sin(this.time * 3.8 + c + r) * 0.04 + ca.scatterPulse * 0.14;
-        else if (code === 'C') breathe = 1.02 + Math.sin(this.time * 5.2 + c) * 0.035;
-        else if (code === 'M') breathe = 1.02 + Math.sin(this.time * 4.2 + r) * 0.03 + ca.orbPulse * 0.16;
-        else if (ca.winning) breathe = 1.08 + Math.sin(this.time * 16) * 0.05;
+        let idleFloatY = 0;
+        let idleRot = 0;
+        const phase = c * 0.85 + r * 0.62;
+        if (code === 'S') {
+          breathe = 1.04 + Math.sin(this.time * 4.2 + phase) * 0.055 + ca.scatterPulse * 0.16;
+          idleFloatY = Math.sin(this.time * 2.8 + phase) * 2.2;
+        } else if (code === 'C') {
+          breathe = 1.03 + Math.sin(this.time * 5.6 + c) * 0.045;
+          idleFloatY = Math.cos(this.time * 3.4 + phase) * 2.0;
+        } else if (code === 'M') {
+          breathe = 1.04 + Math.sin(this.time * 4.8 + r) * 0.045 + ca.orbPulse * 0.2;
+          idleFloatY = Math.sin(this.time * 3.0 + phase) * 1.8;
+        } else if (code.startsWith('H')) {
+          breathe = 1.01 + Math.sin(this.time * 2.6 + phase) * 0.018;
+          if (code === 'H1') idleRot = Math.sin(this.time * 1.8 + phase) * 0.024;
+        }
+        if (ca.winning) {
+          breathe = 1.12 + Math.sin(this.time * 18 + phase) * 0.065;
+          idleRot = Math.sin(this.time * 14 + phase) * 0.045;
+        }
 
         ctx.save();
-        ctx.translate(baseCenterX, baseCenterY);
-        ctx.scale(ca.scaleX * breathe, ca.scaleY * breathe);
-        if (ca.rot) ctx.rotate(ca.rot);
-        ctx.globalAlpha = ca.dim ? ca.alpha * 0.34 : ca.alpha;
+        ctx.translate(baseCenterX, baseCenterY + (ca.landed ? idleFloatY : 0));
+        ctx.scale(
+          ca.scaleX * breathe * (1 - fallStretch * 0.45),
+          ca.scaleY * breathe * (1 + fallStretch),
+        );
+        if (ca.rot || idleRot) ctx.rotate(ca.rot + idleRot);
+        ctx.globalAlpha = ca.dim ? ca.alpha * 0.30 : ca.alpha;
 
-        // Winning golden filigree aura behind symbol
+        // Motion-blur ghost tail on fast-dropping symbols
+        if (fallStretch > 0.03) {
+          ctx.save();
+          ctx.globalAlpha = 0.24;
+          ctx.drawImage(sprite, -drawSizeBase * 0.5, -drawSizeBase * 0.72, drawSizeBase, drawSizeBase);
+          ctx.restore();
+        }
+
+        // Winning rotating scalloped golden filigree wreath behind symbol
         if (ca.winning) {
           ctx.save();
-          const wg = ctx.createRadialGradient(0, 0, drawSizeBase * 0.1, 0, 0, drawSizeBase * 0.56);
-          wg.addColorStop(0, 'rgba(255, 224, 118, 0.65)');
-          wg.addColorStop(0.65, 'rgba(245, 148, 36, 0.25)');
+          const wg = ctx.createRadialGradient(0, 0, drawSizeBase * 0.08, 0, 0, drawSizeBase * 0.62);
+          wg.addColorStop(0, 'rgba(255, 240, 152, 0.80)');
+          wg.addColorStop(0.55, 'rgba(245, 148, 36, 0.36)');
           wg.addColorStop(1, 'rgba(245, 148, 36, 0)');
           ctx.fillStyle = wg;
           ctx.beginPath();
-          ctx.arc(0, 0, drawSizeBase * 0.56, 0, Math.PI * 2);
+          ctx.arc(0, 0, drawSizeBase * 0.62, 0, Math.PI * 2);
           ctx.fill();
-          ctx.strokeStyle = 'rgba(255, 232, 140, 0.9)';
-          ctx.lineWidth = 2.2;
+
+          ctx.rotate(this.time * 2.8);
+          ctx.strokeStyle = 'rgba(255, 236, 148, 0.95)';
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([drawSizeBase * 0.14, drawSizeBase * 0.09]);
           ctx.beginPath();
-          ctx.arc(0, 0, drawSizeBase * 0.48, 0, Math.PI * 2);
+          ctx.arc(0, 0, drawSizeBase * 0.49, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.setLineDash([]);
           ctx.restore();
-        } else if (code === 'S' && !ca.dim) {
-          const sg = ctx.createRadialGradient(0, 0, drawSizeBase * 0.12, 0, 0, drawSizeBase * 0.54);
-          sg.addColorStop(0, 'rgba(255, 215, 92, 0.45)');
-          sg.addColorStop(1, 'rgba(255, 160, 20, 0)');
-          ctx.fillStyle = sg;
-          ctx.beginPath();
-          ctx.arc(0, 0, drawSizeBase * 0.54, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (code === 'C' && !ca.dim) {
-          ctx.strokeStyle = `rgba(70, 255, 242, ${0.42 + 0.35 * Math.sin(this.time * 8)})`;
-          ctx.lineWidth = 1.8;
-          ctx.beginPath();
-          ctx.arc(0, 0, drawSizeBase * 0.46, this.time * 2, this.time * 2 + Math.PI * 1.35);
-          ctx.stroke();
         }
 
-        // Draw crisp sprite
+        // ── Per-Symbol REAR Kinetic FX (halos, solar rays, rotating rings) ──
+        if (!ca.dim) {
+          if (code === 'S') {
+            // Blazing rotating solar corona + multi-ring orrery orbit trails
+            ctx.save();
+            const sg = ctx.createRadialGradient(0, 0, drawSizeBase * 0.08, 0, 0, drawSizeBase * 0.62);
+            sg.addColorStop(0, 'rgba(255, 240, 160, 0.72)');
+            sg.addColorStop(0.55, 'rgba(255, 160, 32, 0.28)');
+            sg.addColorStop(1, 'rgba(255, 120, 0, 0)');
+            ctx.fillStyle = sg;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.62, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.rotate(this.time * 0.9);
+            for (let k = 0; k < 8; k++) {
+              const a = (k * Math.PI) / 4;
+              ctx.strokeStyle = 'rgba(255, 224, 112, 0.42)';
+              ctx.lineWidth = 2;
+              ctx.beginPath();
+              ctx.moveTo(Math.cos(a) * drawSizeBase * 0.34, Math.sin(a) * drawSizeBase * 0.34);
+              ctx.lineTo(Math.cos(a) * drawSizeBase * 0.54, Math.sin(a) * drawSizeBase * 0.54);
+              ctx.stroke();
+            }
+            ctx.restore();
+          } else if (code === 'M' && isOrb(ca.cell)) {
+            // Tier-escalating molten plasma aura around Chronos Orb
+            const v = ca.cell.v;
+            const haloCol = v >= 250 ? 'rgba(255,250,210,0.88)' : v >= 50 ? 'rgba(255,112,48,0.75)' : v >= 15 ? 'rgba(255,172,46,0.62)' : 'rgba(245,192,72,0.45)';
+            const og = ctx.createRadialGradient(0, 0, drawSizeBase * 0.14, 0, 0, drawSizeBase * 0.58);
+            og.addColorStop(0, haloCol);
+            og.addColorStop(1, 'rgba(255,140,20,0)');
+            ctx.fillStyle = og;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.58, 0, Math.PI * 2);
+            ctx.fill();
+            // Rotating notched plasma ring
+            ctx.save();
+            ctx.rotate(-this.time * (v >= 50 ? 2.6 : 1.4));
+            ctx.strokeStyle = v >= 250 ? '#ffffff' : v >= 50 ? '#ffbc75' : '#ffcf66';
+            ctx.lineWidth = v >= 50 ? 2.6 : 1.8;
+            ctx.setLineDash([drawSizeBase * 0.18, drawSizeBase * 0.14]);
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.48, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          } else if (code === 'C') {
+            // Dual counter-rotating cyan Tesla containment rings
+            ctx.save();
+            ctx.rotate(this.time * 2.4);
+            ctx.strokeStyle = `rgba(70, 255, 242, ${0.55 + 0.35 * Math.sin(this.time * 9)})`;
+            ctx.lineWidth = 2.0;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.48, 0, Math.PI * 1.15);
+            ctx.stroke();
+            ctx.rotate(-this.time * 5.2);
+            ctx.strokeStyle = 'rgba(200, 255, 252, 0.72)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.43, Math.PI, Math.PI * 1.9);
+            ctx.stroke();
+            ctx.restore();
+          } else if (code === 'H1') {
+            // Royal sweeping aura behind Solar Crown
+            const hg = ctx.createRadialGradient(0, 0, drawSizeBase * 0.1, 0, 0, drawSizeBase * 0.50);
+            hg.addColorStop(0, `rgba(255, 198, 72, ${0.24 + 0.12 * Math.sin(this.time * 3.5 + phase)})`);
+            hg.addColorStop(1, 'rgba(255, 180, 40, 0)');
+            ctx.fillStyle = hg;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.50, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        // Draw crisp symbol sprite
         ctx.drawImage(sprite, -drawSizeBase * 0.5, -drawSizeBase * 0.5, drawSizeBase, drawSizeBase);
+
+        // ── Per-Symbol FRONT Living Animations ─────────────────────────────
+        if (!ca.dim && ca.landed) {
+          // Subtle diagonal glimmer wave sweeping across the idle board
+          const diag = (c + r) * 0.11;
+          const dist = Math.abs(waveCycle - diag);
+          if (dist < 0.12) {
+            const gAlpha = (1 - dist / 0.12) * 0.34;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.42, 0, Math.PI * 2);
+            ctx.clip();
+            const sx = (waveCycle - diag) * drawSizeBase * 6.5;
+            const sg = ctx.createLinearGradient(sx - 18, -drawSizeBase * 0.5, sx + 18, drawSizeBase * 0.5);
+            sg.addColorStop(0, 'rgba(255,255,255,0)');
+            sg.addColorStop(0.5, `rgba(255,248,215,${gAlpha})`);
+            sg.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = sg;
+            ctx.fillRect(-drawSizeBase * 0.5, -drawSizeBase * 0.5, drawSizeBase, drawSizeBase);
+            ctx.restore();
+          }
+
+          if (code === 'H1') {
+            // Ruby heart pulse & dancing crown tip sparkle
+            const heart = 0.35 + 0.65 * Math.pow(0.5 + 0.5 * Math.sin(this.time * 4.5 + phase), 3);
+            this.drawSparkleStar(ctx, 0, drawSizeBase * 0.04, drawSizeBase * 0.12 * heart, '#ffd8d8', heart * 0.72);
+            const tip = 0.5 + 0.5 * Math.sin(this.time * 6.2 + c);
+            this.drawSparkleStar(ctx, drawSizeBase * 0.18, -drawSizeBase * 0.25, drawSizeBase * 0.09 * tip, '#fff6c4', tip * 0.85);
+          } else if (code === 'H2') {
+            // Animated cascading golden sand grains streaming through Hourglass neck!
+            ctx.fillStyle = '#ffda66';
+            for (let g = 0; g < 5; g++) {
+              const frac = (this.time * 2.2 + g * 0.2 + phase) % 1;
+              const sy = -drawSizeBase * 0.06 + frac * drawSizeBase * 0.31;
+              const sx = Math.sin(frac * 14 + g) * 1.6;
+              ctx.globalAlpha = (1 - frac * 0.5) * 0.9;
+              ctx.beginPath();
+              ctx.arc(sx, sy, Math.max(1.2, drawSizeBase * 0.022), 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.globalAlpha = 1;
+          } else if (code === 'H3') {
+            // Rotating golden gimbal tick ring & sapphire glint on Compass
+            ctx.save();
+            ctx.rotate(this.time * 0.55 + phase);
+            ctx.strokeStyle = 'rgba(130, 198, 255, 0.55)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.31, 0, Math.PI * 0.45);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.31, Math.PI, Math.PI * 1.45);
+            ctx.stroke();
+            ctx.restore();
+            const sp = Math.pow(0.5 + 0.5 * Math.sin(this.time * 5.1 + phase), 4);
+            this.drawSparkleStar(ctx, -drawSizeBase * 0.11, -drawSizeBase * 0.12, drawSizeBase * 0.10 * sp, '#d6edff', sp);
+          } else if (code === 'H4') {
+            // Counter-rotating Astrolabe emerald starlight arc
+            ctx.save();
+            ctx.rotate(-this.time * 0.65 + phase);
+            ctx.strokeStyle = 'rgba(72, 255, 178, 0.55)';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(0, 0, drawSizeBase * 0.25, 0, Math.PI * 0.65);
+            ctx.stroke();
+            ctx.restore();
+            const sp = Math.pow(0.5 + 0.5 * Math.sin(this.time * 4.4 + phase), 4);
+            this.drawSparkleStar(ctx, 0, 0, drawSizeBase * 0.11 * sp, '#c8ffe6', sp * 0.85);
+          } else if (code.startsWith('L')) {
+            // Faceted crystal glint twinkle alternating by column/row
+            const tw = Math.pow(Math.max(0, Math.sin(this.time * 2.8 + c * 2.1 + r * 3.3)), 10);
+            if (tw > 0.08) {
+              this.drawSparkleStar(ctx, -drawSizeBase * 0.12, -drawSizeBase * 0.12, drawSizeBase * 0.14 * tw, '#ffffff', tw);
+            }
+          } else if (code === 'S') {
+            // Live orbiting planetary sparks around Astral Orrery!
+            const pCols = ['#ff5566', '#46f5a6', '#5cb2ff'];
+            for (let p = 0; p < 3; p++) {
+              const a = this.time * (2.2 + p * 0.4) + (p * Math.PI * 2) / 3;
+              const rx = Math.cos(a) * drawSizeBase * 0.42;
+              const ry = Math.sin(a) * drawSizeBase * 0.24 * (p % 2 === 0 ? 1 : -1);
+              ctx.fillStyle = pCols[p];
+              ctx.shadowColor = pCols[p];
+              ctx.shadowBlur = 8;
+              ctx.beginPath();
+              ctx.arc(rx, ry, Math.max(2.2, drawSizeBase * 0.042), 0, Math.PI * 2);
+              ctx.fill();
+            }
+            ctx.shadowBlur = 0;
+            this.drawSparkleStar(ctx, 0, 0, drawSizeBase * (0.14 + 0.05 * Math.sin(this.time * 9)), '#fffce0', 0.85);
+          } else if (code === 'C') {
+            // Crackling live cyan Tesla lightning arcs around Catalyst diamond!
+            ctx.save();
+            ctx.strokeStyle = 'rgba(195, 255, 254, 0.92)';
+            ctx.shadowColor = '#46fff2';
+            ctx.shadowBlur = 10;
+            ctx.lineWidth = 1.6;
+            const jitter = Math.floor(this.time * 18);
+            for (let arm = 0; arm < 2; arm++) {
+              const a0 = ((jitter * 1.7 + arm * Math.PI) % (Math.PI * 2));
+              const a1 = a0 + 0.9;
+              const rad = drawSizeBase * 0.34;
+              ctx.beginPath();
+              ctx.moveTo(Math.cos(a0) * rad, Math.sin(a0) * rad);
+              const mx = Math.cos((a0 + a1) * 0.5) * (rad + ((jitter + arm) % 2 === 0 ? 7 : -6));
+              const my = Math.sin((a0 + a1) * 0.5) * (rad + ((jitter + arm) % 2 === 1 ? 7 : -6));
+              ctx.lineTo(mx, my);
+              ctx.lineTo(Math.cos(a1) * rad, Math.sin(a1) * rad);
+              ctx.stroke();
+            }
+            ctx.restore();
+          }
+        }
 
         // Live numeric multiplier badge directly inside Chronos Orb (M)!
         if (isOrb(ca.cell)) {
           const v = ca.cell.v;
+          if (!ca.dim && v >= 50) {
+            // Orbiting diamond flare on high-value multiplier orbs
+            const a = this.time * 4.5 + phase;
+            this.drawSparkleStar(ctx, Math.cos(a) * drawSizeBase * 0.38, Math.sin(a) * drawSizeBase * 0.38, drawSizeBase * 0.11, '#fff6c8', 0.9);
+          }
           const label = `${v}×`;
-          const fs = Math.max(11, Math.floor(drawSizeBase * (v >= 100 ? 0.24 : 0.29)));
+          const fs = Math.max(10, Math.floor(drawSizeBase * (v >= 100 ? 0.21 : 0.26)));
           ctx.font = `900 ${fs}px "JetBrains Mono", monospace`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.lineWidth = Math.max(3, fs * 0.22);
+          ctx.lineWidth = Math.max(3, fs * 0.24);
           ctx.strokeStyle = v >= 100 ? '#2b1204' : '#3a1a05';
           ctx.strokeText(label, 0, 1);
           const col = v >= 250 ? '#ffffff' : v >= 50 ? '#fff0a6' : v >= 15 ? '#ffd06b' : '#ffe8b5';
@@ -1289,15 +1609,15 @@ export class FoundryRenderer {
 
         // Tiny crisp label badge on Scatter (SCATTER) when non-compact
         if (code === 'S' && !L.compact) {
-          const fs = Math.max(8, Math.floor(drawSizeBase * 0.135));
+          const fs = Math.max(8, Math.floor(drawSizeBase * 0.13));
           ctx.font = `800 ${fs}px "Cinzel", serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'bottom';
-          ctx.lineWidth = 3;
+          ctx.lineWidth = 3.2;
           ctx.strokeStyle = '#1f0e02';
-          ctx.strokeText('SCATTER', 0, drawSizeBase * 0.48);
+          ctx.strokeText('SCATTER', 0, drawSizeBase * 0.47);
           ctx.fillStyle = '#ffeaa0';
-          ctx.fillText('SCATTER', 0, drawSizeBase * 0.48);
+          ctx.fillText('SCATTER', 0, drawSizeBase * 0.47);
         }
 
         ctx.restore();
