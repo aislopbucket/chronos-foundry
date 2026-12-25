@@ -1,0 +1,34 @@
+{
+  "modes": [
+    {
+      "name": "base",
+      "cost": 1.0,
+      "events": "books_base.jsonl.zst",
+      "weights": "lookUpTable_base_0.csv"
+    },
+    {
+      "name": "ante_forge",
+      "cost": 1.5,
+      "events": "books_ante_forge.jsonl.zst",
+      "weights": "lookUpTable_ante_forge_0.csv"
+    },
+    {
+      "name": "furnace_drop",
+      "cost": 50.0,
+      "events": "books_furnace_drop.jsonl.zst",
+      "weights": "lookUpTable_furnace_drop_0.csv"
+    },
+    {
+      "name": "ember_spins",
+      "cost": 100.0,
+      "events": "books_ember_spins.jsonl.zst",
+      "weights": "lookUpTable_ember_spins_0.csv"
+    },
+    {
+      "name": "solar_spins",
+      "cost": 300.0,
+      "events": "books_solar_spins.jsonl.zst",
+      "weights": "lookUpTable_solar_spins_0.csv"
+    }
+  ]
+}
